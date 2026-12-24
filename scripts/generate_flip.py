@@ -1,142 +1,184 @@
 import argparse
+import math
 import random
 from pathlib import Path
 
-GLYPHS = {
-    "h": ["#....", "#....", "#.##.", "##..#", "#...#", "#...#", "#...#", ".....", "....."],
-    "k": ["#....", "#....", "#..#.", "#.#..", "##...", "#.#..", "#..#.", ".....", "....."],
-    "y": [".....", ".....", "#...#", "#...#", "#...#", "#...#", ".####", "....#", ".###."],
-    "s": [".....", ".....", ".####", "#....", ".###.", "....#", "####.", ".....", "....."],
+LETTERS = {
+    "h": ["####........."] * 6
+    + ["####.######..", "############.", "######.######", "#####...#####"]
+    + ["####.....####"] * 11,
+    "k": ["####........."] * 6
+    + [
+        "####....#####",
+        "####...#####.",
+        "####..#####..",
+        "####.#####...",
+        "#########....",
+        "########.....",
+        "########.....",
+        "#########....",
+        "##########...",
+        "#####.#####..",
+        "####..#####..",
+        "####...#####.",
+        "####...#####.",
+        "####....#####",
+        "####....#####",
+    ],
+    "y": [""] * 6
+    + ["####......####"] * 2
+    + [".####....####."] * 3
+    + ["..####..####.."] * 3
+    + ["...########..."] * 3
+    + ["....######...."] * 2
+    + [".....####....."] * 3
+    + ["....#####", ".#######", ".######", ".#####"],
+    "s": [""] * 6
+    + [
+        "..#########..",
+        ".###########.",
+        "#####...#####",
+        "####.....####",
+        "####.........",
+        "######.......",
+        "##########...",
+        ".###########.",
+        "...##########",
+        ".......######",
+        ".........####",
+        "####.....####",
+        "#####...#####",
+        ".###########.",
+        "..#########..",
+    ],
 }
+KERNING = {"hk": 3, "ky": 2, "ys": 1, "ss": 3}
 
-WIDTH, HEIGHT = 1200, 480
-PITCH = 30
-TILE = 27
-RADIUS = 3
-COLS, ROWS = 39, 15
+PITCH, SQUARE = 13, 10
+COLS, ROWS = 92, 40
+WIDTH, HEIGHT = COLS * PITCH, ROWS * PITCH
+
 LOOP = 24.0
-BLANK = 1.0
-ASSEMBLED = 6.5
-SCATTER = LOOP - 2.8
-FLIP = 0.34
+BLANK, ASSEMBLED = 1.0, 7.0
+SCATTER = LOOP - 3.4
+FLIP = 0.36
 
-BLACK, WHITE = "#0a0a0a", "#fff"
-SHADE = {BLACK: "#5a5a5a", WHITE: "#c4c4c4"}
+BLACK, WHITE = "#000", "#fff"
+SHADE = {BLACK: "#777", WHITE: "#ccc"}
 
 
 def word_cells(word):
-    width = sum(len(GLYPHS[c][0]) + 1 for c in word) - 1
-    column = (COLS - width) // 2
-    top = (ROWS - 9) // 2
-    cells = set()
-    for char in word:
-        rows = GLYPHS[char]
-        for y, row in enumerate(rows):
-            cells |= {(column + x, top + y) for x, mark in enumerate(row) if mark == "#"}
-        column += len(rows[0]) + 1
-    return cells
+    cells, column = set(), 0
+    for index, char in enumerate(word):
+        if index:
+            column += KERNING.get(word[index - 1 : index + 1], 3)
+        rows = LETTERS[char]
+        cells |= {(column + x, y) for y, row in enumerate(rows) for x, mark in enumerate(row) if mark == "#"}
+        column += max(map(len, rows))
+    left = (COLS - column) // 2
+    top = (ROWS - 1 - max(y for _, y in cells)) // 2
+    return {(left + x, top + y) for x, y in cells}
 
 
-def burst(rng, start, colors):
+def gusts(rng, ink):
+    centers = sorted(ink)
+    clock, found = ASSEMBLED + 0.6, []
+    while clock < SCATTER - 3:
+        found.append((clock, rng.choice(centers), rng.uniform(9, 24)))
+        clock += rng.uniform(1.1, 2)
+    return found
+
+
+def clatter(rng, landing, color, most):
+    flips = [(landing, color)]
+    for _ in range(rng.randint(0, most)):
+        flips.insert(0, (flips[0][0] - FLIP - rng.uniform(0.02, 0.2), rng.choice([BLACK, WHITE])))
+    return [flip for flip in flips if flip[0] >= BLANK]
+
+
+def settle(flips):
+    ordered, clock = [], 0
+    for start, color in sorted(flips):
+        start = max(start, clock)
+        ordered.append((start, color))
+        clock = start + FLIP + 0.02
+    return ordered
+
+
+def ink_schedule(rng, cell, winds):
+    landing = BLANK + 0.3 + (ASSEMBLED - BLANK - 0.8) * rng.betavariate(1.9, 1.3)
+    flips = clatter(rng, landing, BLACK, 3)
+    for start, center, radius in winds:
+        distance = math.dist(cell, center)
+        if distance < radius and rng.random() < 1.05 - distance / radius:
+            moment = start + distance * 0.055 + rng.uniform(0, 0.12)
+            if rng.random() < 0.25:
+                flips += [(moment, WHITE), (moment + rng.uniform(0.4, 0.9), BLACK)]
+            else:
+                flips.append((moment, BLACK))
+    flips = [flip for flip in settle(flips) if flip[0] < SCATTER - 1]
+    if flips[-1][1] == WHITE:
+        flips.append((SCATTER - 0.6, BLACK))
+    return flips + [(SCATTER + (LOOP - SCATTER - 0.6) * rng.betavariate(1.4, 1.6), WHITE)]
+
+
+def stray_schedule(rng, distance):
+    windows = [
+        (BLANK, ASSEMBLED - 1.6, 0.9),
+        (ASSEMBLED, SCATTER - 2, 0.8 if distance < 4 else 0.15),
+        (SCATTER, LOOP - 1.6, 0.55),
+    ]
     flips = []
-    for color in colors:
-        flips.append((start, color))
-        start += FLIP + rng.uniform(0.02, 0.12)
-    return flips
-
-
-def ink_schedule(rng):
-    flips = burst(rng, rng.uniform(BLANK, ASSEMBLED - 1.2), rng.choice([[BLACK], [BLACK, WHITE, BLACK], [BLACK, BLACK]]))
-    clock = flips[-1][0] + rng.uniform(0.6, 5)
-    while clock < SCATTER - 1.6:
-        colors = rng.choices([[BLACK], [BLACK, BLACK, BLACK], [WHITE, BLACK]], [5, 2, 2])[0]
-        flips += burst(rng, clock, colors)
-        clock = flips[-1][0] + rng.uniform(1.5, 6)
-    return flips + [(rng.uniform(SCATTER, LOOP - 0.5), WHITE)]
-
-
-def stray_schedule(rng):
-    windows = [(BLANK, ASSEMBLED - 1), (ASSEMBLED, 13), (13, SCATTER - 1), (SCATTER - 0.4, LOOP - 1.2)]
-    moments = [rng.uniform(*window) for window in windows]
-    kept = [moment for moment in moments if rng.random() < 0.5]
-    flips = []
-    for moment in kept or [moments[1]]:
-        flips += burst(rng, moment, rng.choice([[BLACK, WHITE], [WHITE, WHITE], [WHITE]]))
-    return flips
+    for begin, end, chance in windows:
+        if rng.random() < chance:
+            moment = begin + (end - begin) * rng.betavariate(1.2, 1.5)
+            flips += [(moment, BLACK), (moment + FLIP + rng.uniform(0.05, 0.6), WHITE)]
+    return settle(flips)
 
 
 def percent(seconds):
     return f"{seconds / LOOP * 100:.2f}".rstrip("0").rstrip(".") + "%"
 
 
-def keyframes(name, flips):
-    tick = LOOP / 5000
-    top, bottom, flap = [f"0%{{fill:{WHITE}}}"], [f"0%{{fill:{WHITE}}}"], [f"0%{{transform:scaleY(-1);fill:{WHITE}}}"]
-    current = WHITE
+def keyframes(index, flips):
+    frames, current = [f"0%{{fill:{WHITE}}}"], WHITE
     for start, color in flips:
-        middle, end = start + FLIP * 0.55, start + FLIP
-        top.append(f"{percent(start)}{{fill:{color}}}")
-        bottom.append(f"{percent(end)}{{fill:{color}}}")
-        flap += [
-            f"{percent(start - tick)}{{transform:scaleY(-1);fill:{current}}}",
-            f"{percent(start)}{{transform:scaleY(1);fill:{current}}}",
-            f"{percent(middle)}{{transform:scaleY(0);fill:{SHADE[current]}}}",
-            f"{percent(middle + tick)}{{transform:scaleY(0);fill:{SHADE[color]};animation-timing-function:linear}}",
-            f"{percent(end)}{{transform:scaleY(-1);fill:{color}}}",
+        middle = start + FLIP / 2
+        frames += [
+            f"{percent(start)}{{transform:none;fill:{current}}}",
+            f"{percent(middle)}{{transform:scaleY(0);fill:{SHADE[current]};animation-timing-function:step-end}}",
+            f"{percent(middle + LOOP / 5000)}{{transform:scaleY(0);fill:{SHADE[color]};animation-timing-function:ease-out}}",
+            f"{percent(start + FLIP)}{{transform:none;fill:{color}}}",
         ]
         current = color
-    top.append(f"to{{fill:{current}}}")
-    bottom.append(f"to{{fill:{current}}}")
-    flap.append(f"to{{transform:scaleY(-1);fill:{current}}}")
-    tracks = zip("tbf", (top, bottom, flap))
-    return "".join(
-        f"@keyframes {part}{name}{{{''.join(frames)}}}.{part}{name}{{animation-name:{part}{name}}}"
-        for part, frames in tracks
-    )
+    return f"@keyframes a{index}{{{''.join(frames)}to{{fill:{current}}}}}g #q{index}{{animation-name:a{index}}}"
 
 
 def render(word, seed):
     rng = random.Random(seed)
     ink = word_cells(word)
-    left = (WIDTH - COLS * PITCH) / 2 + PITCH / 2
-    top = (HEIGHT - ROWS * PITCH) / 2 + PITCH / 2
-    half = TILE / 2
-
-    def nearness(cell):
-        return min(abs(cell[0] - x) + abs(cell[1] - y) for x, y in ink)
-
-    blank = [(x, y) for y in range(ROWS) for x in range(COLS) if (x, y) not in ink]
-    strays = {cell for cell in blank if rng.random() < 0.62 / nearness(cell) ** 0.75}
-
-    styles, tiles, seams = [], [], []
-    for index, cell in enumerate(sorted(ink | strays)):
-        x, y = left + cell[0] * PITCH, top + cell[1] * PITCH
-        lit = cell in ink
-        styles.append(keyframes(index, ink_schedule(rng) if lit else stray_schedule(rng)))
-        fill = BLACK if lit else WHITE
-        tiles.append(
-            f'<g transform="translate({x:g} {y:g})" fill="{fill}">'
-            f'<use href="#u" class="t{index}"/><use href="#d" class="b{index}"/>'
-            f'<use href="#u" class="f f{index}"/></g>'
-        )
-        seams.append(
-            f"M{x - half:g} {y - 0.5:g}h{TILE}v1h-{TILE}z"
-            f"M{x - half:g} {y - 2:g}h1.5v4h-1.5zM{x + half - 1.5:g} {y - 2:g}h1.5v4h-1.5z"
-        )
-
-    flap = (
-        f"M{-half} 0V{RADIUS - half}Q{-half} {-half} {RADIUS - half} {-half}"
-        f"H{half - RADIUS}Q{half} {-half} {half} {RADIUS - half}V0z"
-    )
+    winds = gusts(rng, ink)
+    styles, squares = [], []
+    half = SQUARE / 2
+    outline = f"M-{half:g}-{half:g}h{SQUARE}v{SQUARE}h-{SQUARE}z"
+    for index, cell in enumerate((x, y) for y in range(1, ROWS - 1) for x in range(1, COLS - 1)):
+        if cell in ink:
+            fill, flips = BLACK, ink_schedule(rng, cell, winds)
+        else:
+            distance = min(math.dist(cell, other) for other in ink)
+            if rng.random() > 0.34 / distance**0.55:
+                continue
+            fill, flips = WHITE, stray_schedule(rng, distance)
+        if not flips:
+            continue
+        x, y = (cell[0] + 0.5) * PITCH, (cell[1] + 0.5) * PITCH
+        styles.append(keyframes(index, flips))
+        squares.append(f'<g transform="translate({x:g} {y:g})"><path id="q{index}" fill="{fill}" d="{outline}"/></g>')
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" role="img" aria-label="{word}">'
-        f"<title>{word}</title><style>"
-        f"use{{animation:{LOOP:g}s step-end infinite}}.f{{animation-timing-function:ease-in}}"
-        f"{''.join(styles)}"
-        "@media(prefers-reduced-motion:reduce){use{animation:none!important}}"
-        f'</style><defs><path id="u" d="{flap}"/><path id="d" d="{flap}" transform="scale(1 -1)"/></defs>'
-        f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{WHITE}"/>'
-        f'{"".join(tiles)}<path d="{"".join(seams)}" fill="{WHITE}"/></svg>\n'
+        f"<title>{word}</title><style>g path{{animation:{LOOP:g}s ease-in infinite}}{''.join(styles)}"
+        "@media(prefers-reduced-motion:reduce){g path{animation:none!important}}"
+        f'</style><path fill="{WHITE}" d="M0 0h{WIDTH}v{HEIGHT}H0z"/>{"".join(squares)}</svg>\n'
     )
 
 
