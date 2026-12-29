@@ -9,13 +9,18 @@ GLYPHS = json.loads(Path(__file__).with_name("glyphs.json").read_text())
 GLYPH_MIDDLE = 270
 GLYPH_SCALE = 0.225
 
-CARD, GAP, HINGE, CORNER, EDGE = 240, 16, 4, 18, 5
-REACH = CARD / 2 + EDGE
-MARGIN = 28
+CARD, GAP, HINGE, CORNER = 240, 28, 4, 16
+HALF = CARD / 2
+NOTCH_WIDTH, NOTCH_HEIGHT = 8, 15
+SPREAD = 28
+MARGIN = 40
 WIDTH = len(WORD) * (CARD + GAP) - GAP + 2 * MARGIN
 HEIGHT = CARD + 2 * MARGIN
 
-PAPER, INK = "#fff", "#e2e4e7"
+PAPER, PRINT = "#fff", "#f0ede6"
+FLAP, WELL, SHADE = "#212020", "#060606", "#000"
+STACK = ("#101010", "#3a3938", "#141414", "#3a3938", "#0c0c0c")
+PIN = ("#2c2d2f", "#a4a6a8", "#66686b", "#1d1e1f")
 
 LOOP = 30.0
 FIRST_FLIP = (1.0, 2.6)
@@ -28,13 +33,16 @@ STEP = 0.5
 STALL = (1.0, 1.7)
 STALL_CHANCE = 0.3
 INSTANT = 0.01
+FADE = (0.08, 0.2)
+REVEAL = (-0.015, 0.045)
+NEARER = 1.035
 
 DROP = "cubic-bezier(.52,.01,.76,.02)"
 LANDING = "cubic-bezier(.71,.95,.75,.96)"
 RISE = "cubic-bezier(.33,.67,.67,1)"
 RETURN = "cubic-bezier(.33,0,.67,.33)"
 
-BLANK = "blank"
+BLANK, PLAIN = "blank", "plain"
 DRUM_SIZE = 8
 
 
@@ -48,7 +56,7 @@ class Visit:
 def drum_of(rng, char):
     others = rng.sample([other for other in GLYPHS if other != char], DRUM_SIZE - 2)
     others.insert(rng.randint(2, 4), char)
-    return [BLANK, *others]
+    return [PLAIN, *others]
 
 
 def visits_of(rng, char):
@@ -61,7 +69,7 @@ def visits_of(rng, char):
     def turn(flaps, chance):
         nonlocal clock
         for flap in flaps:
-            dwell = STEP + (rng.uniform(*STALL) if flap != BLANK and rng.random() < chance else 0)
+            dwell = STEP + (rng.uniform(*STALL) if flap != PLAIN and rng.random() < chance else 0)
             visits.append(Visit(flap, clock, clock + dwell))
             clock += dwell
 
@@ -87,56 +95,193 @@ def percent(seconds):
     return f"{seconds / LOOP * 100:.2f}".rstrip("0").rstrip(".") + "%"
 
 
-def keyframes(name, stops):
+def animation(name, stops):
     frames = "".join(
-        f"{percent(moment)}{{transform:{'none' if scale == 1 else f'scaleY({scale:g})'}"
-        f"{f';animation-timing-function:{easing}' if easing else ''}}}"
-        for moment, scale, easing in stops
+        f"{percent(moment)}{{{value}{f';animation-timing-function:{easing}' if easing else ''}}}"
+        for moment, value, easing in stops
     )
     return f"@keyframes {name}{{{frames}}}#{name}{{animation-name:{name}}}"
 
 
-def top_leaf(name, visit):
-    appear = [(0, 0, ""), (visit.start - INSTANT, 0, ""), (visit.start, 1, "")] if visit.start else [(0, 1, "")]
+def pose(height, width=1):
+    return "transform:none" if height == width == 1 else f"transform:scale({width:g},{height:g})"
+
+
+FLAT, UPRIGHT, GONE = pose(1), pose(0, NEARER), pose(0)
+
+
+def blank_top(name, visit):
+    lit, clear = f"opacity:1;{FLAT}", f"opacity:0;{FLAT}"
+    stops = [(0, clear, ""), (visit.start + FADE[0], clear, ""), (visit.start + FADE[1], lit, "")] if visit.start else [(0, lit, "")]
     if visit.end == LOOP:
-        return keyframes(name, appear + [(LOOP, 1, "")])
+        return animation(name, stops + [(LOOP, lit, "")])
     upright = visit.end + FALL * UPRIGHT_SHARE
-    return keyframes(name, appear + [(visit.end, 1, DROP), (upright, 0, ""), (LOOP, 0, "")])
+    hidden = f"opacity:0;{UPRIGHT}"
+    fall = [(visit.end, lit, DROP), (upright, f"opacity:1;{UPRIGHT}", ""), (upright + INSTANT, hidden, "")]
+    return animation(name, stops + fall + [(LOOP, hidden, "")])
 
 
-def bottom_leaf(name, visit):
-    if not visit.start:
-        return keyframes(name, [(0, 0, ""), (LOOP, 0, "")])
-    landed = visit.start + FALL
-    fall = [
-        (0, 0, ""),
-        (visit.start + FALL * UPRIGHT_SHARE, 0, LANDING),
-        (landed, 1, RISE),
-        (landed + REBOUND / 2, REBOUND_SCALE, RETURN),
-        (landed + REBOUND, 1, ""),
-    ]
+def blank_bottom(name, visit):
+    lit, clear = f"opacity:1;{FLAT}", f"opacity:0;{FLAT}"
+    stops = [(0, lit, "")]
+    if visit.start:
+        hinge = visit.start + FALL * UPRIGHT_SHARE
+        stops = [(0, GONE, ""), (hinge, UPRIGHT, LANDING), (visit.start + FALL, lit, "")]
     if visit.end == LOOP:
-        return keyframes(name, fall + [(LOOP, 1, "")])
+        return animation(name, stops + [(LOOP, lit, "")])
+    landed = visit.end + FALL
+    reveal = [(landed + REVEAL[0], lit, ""), (landed + REVEAL[1], clear, "")]
+    return animation(name, stops + reveal + [(LOOP, clear, "")])
+
+
+def letter_top(name, visit):
+    upright = visit.end + FALL * UPRIGHT_SHARE
+    stops = [
+        (0, GONE, ""),
+        (visit.start - INSTANT, GONE, ""),
+        (visit.start, FLAT, ""),
+        (visit.end, FLAT, DROP),
+        (upright, UPRIGHT, ""),
+        (upright + INSTANT, GONE, ""),
+        (LOOP, GONE, ""),
+    ]
+    return animation(name, stops)
+
+
+def letter_bottom(name, visit):
+    landed = visit.start + FALL
     covered = visit.end + FALL + REBOUND
-    return keyframes(name, fall + [(covered, 1, ""), (covered + INSTANT, 0, ""), (LOOP, 0, "")])
+    stops = [
+        (0, GONE, ""),
+        (visit.start + FALL * UPRIGHT_SHARE, UPRIGHT, LANDING),
+        (landed, FLAT, RISE),
+        (landed + REBOUND / 2, pose(REBOUND_SCALE), RETURN),
+        (landed + REBOUND, FLAT, ""),
+        (covered, FLAT, ""),
+        (covered + INSTANT, GONE, ""),
+        (LOOP, GONE, ""),
+    ]
+    return animation(name, stops)
 
 
-def face(char):
+def dimming(name, visit):
+    upright = visit.end + FALL * UPRIGHT_SHARE
+    return animation(name, [(0, "opacity:0", ""), (visit.end, "opacity:0", DROP), (upright, "opacity:1", ""), (LOOP, "opacity:0", "")])
+
+
+def cast_shadow(name, visit):
+    upright = visit.end + FALL * UPRIGHT_SHARE
+    settled = visit.end + FALL + REBOUND
+    return animation(
+        name,
+        [
+            (0, "opacity:0", ""),
+            (visit.end, "opacity:0", DROP),
+            (upright, "opacity:1", ""),
+            (visit.end + FALL, "opacity:.45", ""),
+            (settled, "opacity:.2", ""),
+            (settled + INSTANT, "opacity:0", ""),
+            (LOOP, "opacity:0", ""),
+        ],
+    )
+
+
+def half_outline(direction):
+    seam, notch = HINGE / 2 * direction, (HINGE / 2 + NOTCH_HEIGHT) * direction
+    rim, bend = HALF * direction, (HALF - CORNER) * direction
+    inner = HALF - NOTCH_WIDTH
+    return (
+        f"M{-inner:g} {seam:g}V{notch:g}H{-HALF:g}V{bend:g}Q{-HALF:g} {rim:g} {-HALF + CORNER:g} {rim:g}"
+        f"H{HALF - CORNER:g}Q{HALF:g} {rim:g} {HALF:g} {bend:g}V{notch:g}H{inner:g}V{seam:g}z"
+    )
+
+
+def gradient(name, start, end, stops, horizontal=False):
+    axis = f'x1="{start:g}" x2="{end:g}" y1="0" y2="0"' if horizontal else f'x1="0" x2="0" y1="{start:g}" y2="{end:g}"'
+    marks = "".join(f'<stop offset="{offset:g}" stop-color="{color}" stop-opacity="{alpha:g}"/>' for offset, color, alpha in stops)
+    return f'<linearGradient id="{name}" gradientUnits="userSpaceOnUse" {axis}>{marks}</linearGradient>'
+
+
+def materials():
+    dark, light = SHADE, PAPER
+    seam = HINGE / 2
+    return "".join(
+        [
+            gradient("tg", -HALF, -seam, [(0, light, 0.1), (0.62, light, 0.015), (0.62, dark, 0), (1, dark, 0.15)]),
+            gradient("bg", seam, HALF, [(0, dark, 0.2), (0.14, dark, 0.06), (0.4, dark, 0), (1, dark, 0.12)]),
+            gradient("tr", -HALF, -HALF + CORNER, [(0, light, 0.34), (1, light, 0)]),
+            gradient("br", HALF - CORNER, HALF, [(0, light, 0), (1, light, 0.13)]),
+            gradient("dg", -HALF, -seam, [(0, dark, 0.5), (1, dark, 0.3)]),
+            gradient("cg", seam, HALF, [(0, dark, 0.62), (0.5, dark, 0.4), (1, dark, 0.15)]),
+            gradient("pg", -NOTCH_HEIGHT, NOTCH_HEIGHT, [(0, PIN[0], 1), (0.3, PIN[1], 1), (0.6, PIN[2], 1), (1, PIN[3], 1)]),
+            f'<path id="to" d="{half_outline(-1)}"/><path id="bo" d="{half_outline(1)}"/>',
+            '<clipPath id="tc"><use href="#to"/></clipPath><clipPath id="bc"><use href="#bo"/></clipPath>',
+        ]
+    )
+
+
+def rims(side):
+    reach = HALF - CORNER
+    if side == "t":
+        edge = f"M{-HALF:g} {-reach:g}Q{-HALF:g} {-HALF:g} {-reach:g} {-HALF:g}H{reach:g}Q{HALF:g} {-HALF:g} {HALF:g} {-reach:g}"
+        return f'<path clip-path="url(#tc)" fill="none" stroke="url(#tr)" stroke-width="3" d="{edge}"/>'
+    edge = f"M{-HALF:g} {reach:g}Q{-HALF:g} {HALF:g} {-reach:g} {HALF:g}H{reach:g}Q{HALF:g} {HALF:g} {HALF:g} {reach:g}"
+    lip = f"M{-HALF + NOTCH_WIDTH:g} {HINGE / 2 + 0.75:g}H{HALF - NOTCH_WIDTH:g}"
+    return (
+        f'<path clip-path="url(#bc)" fill="none" stroke="url(#br)" stroke-width="2.5" d="{edge}"/>'
+        f'<path stroke="{PAPER}" stroke-opacity=".2" stroke-width="1.5" d="{lip}"/>'
+    )
+
+
+def print_on(side, char):
+    if char == PLAIN:
+        return ""
     glyph = GLYPHS[char]
     x = -(glyph["left"] + glyph["right"]) / 2 * GLYPH_SCALE
     y = GLYPH_MIDDLE * GLYPH_SCALE
     return (
-        f'<g id="{char}"><rect x="{-CARD / 2:g}" y="{-CARD / 2:g}" width="{CARD}" height="{CARD}" rx="{CORNER}" '
-        f'fill="{INK}" stroke="{PAPER}" stroke-width="{EDGE}"/><path fill="{PAPER}" '
-        f'transform="translate({x:g} {y:g})scale({GLYPH_SCALE})" d="{glyph["outline"]}"/></g>'
+        f'<g clip-path="url(#{side}c)"><path fill="{PRINT}" transform="translate({x:g} {y:g})scale({GLYPH_SCALE})" '
+        f'd="{glyph["outline"]}"/></g>'
     )
+
+
+def face(side, char):
+    return (
+        f'<g id="{side}-{char}"><use href="#{side}o" fill="{FLAP}"/>{print_on(side, char)}'
+        f'<use href="#{side}o" fill="url(#{side}g)"/>{rims(side)}</g>'
+    )
+
+
+def rounded(grow, drop, fill, opacity=1):
+    size, corner = CARD + 2 * grow, CORNER + grow
+    alpha = "" if opacity == 1 else f' fill-opacity="{opacity:g}"'
+    return (
+        f'<rect x="{-size / 2:g}" y="{-size / 2 + drop:g}" width="{size:g}" height="{size:g}" '
+        f'rx="{corner:g}" fill="{fill}"{alpha}/>'
+    )
+
+
+def chassis():
+    shadow = "".join(rounded(grow, 11, SHADE, 0.02) for grow in range(-4, 14, 2))
+    layers = zip((-1.8, -1.5, -1.1, -0.8, -0.4), (7.6, 6.2, 4.6, 3.2, 1.6), STACK)
+    stack = "".join(rounded(grow, drop, tone) for grow, drop, tone in layers)
+    cut = f'<clipPath id="kc"><path d="M{-HALF:g} {HALF - CORNER * 2:g}h{CARD}v{2 * CORNER + SPREAD:g}h{-CARD}z"/></clipPath>'
+    stack = f'{cut}<g clip-path="url(#kc)">{stack}</g>'
+    depth = NOTCH_HEIGHT + HINGE
+    well = f'<path fill="{WELL}" d="M{-HALF + 0.5:g} {-depth:g}h{CARD - 1}v{2 * depth:g}h{1 - CARD}z"/>'
+    pins = "".join(
+        f'<rect x="{x:g}" y="{-NOTCH_HEIGHT + 1}" width="{NOTCH_WIDTH - 1.5:g}" height="{2 * NOTCH_HEIGHT - 2}" rx="2" fill="url(#pg)"/>'
+        for x in (-HALF, HALF - NOTCH_WIDTH + 1.5)
+    )
+    return f'<g id="k">{shadow}{stack}{well}{pins}</g>'
 
 
 def leaf(side, char):
     if char == BLANK:
-        top = -REACH if side == "t" else 0
-        return f'<path fill="{PAPER}" d="M{-REACH:g} {top:g}h{2 * REACH:g}v{REACH:g}h{-2 * REACH:g}z"/>'
-    return f'<g clip-path="url(#{side}-)"><use href="#{char}"/></g>'
+        half, height, overlap = (CARD + GAP) / 2, HALF + SPREAD, HINGE
+        top = -height if side == "t" else -overlap
+        return f'<path fill="{PAPER}" d="M{-half:g} {top:g}h{2 * half:g}v{height + overlap:g}h{-2 * half:g}z"/>'
+    return f'<use href="#{side}-{char}"/>'
 
 
 def card(index, visits):
@@ -144,12 +289,20 @@ def card(index, visits):
     styles, tops, bottoms = [], [], []
     for position, visit in enumerate(visits):
         hidden = "" if position == resting else " h"
-        for side, leaves, animate in (("t", tops, top_leaf), ("b", bottoms, bottom_leaf)):
-            name = f"{side}{index}-{position}"
-            styles.append(animate(name, visit))
-            leaves.append(f'<g id="{name}" class="l{hidden}">{leaf(side, visit.char)}</g>')
-    x = MARGIN + CARD / 2 + index * (CARD + GAP)
-    return styles, f'<g transform="translate({x:g} {HEIGHT / 2:g})">{"".join(tops[::-1] + bottoms)}</g>'
+        tag = f"{index}-{position}"
+        dim, top, bottom = "", blank_top, blank_bottom
+        if visit.char != BLANK:
+            top, bottom = letter_top, letter_bottom
+            styles.append(dimming(f"d{tag}", visit))
+            dim = f'<use id="d{tag}" class="l s" href="#to" fill="url(#dg)"/>'
+        styles += [top(f"t{tag}", visit), bottom(f"b{tag}", visit)]
+        tops.append(f'<g id="t{tag}" class="l{hidden}">{leaf("t", visit.char)}{dim}</g>')
+        bottoms.append(f'<g id="b{tag}" class="l{hidden}">{leaf("b", visit.char)}</g>')
+        if visit.char != BLANK:
+            styles.append(cast_shadow(f"c{tag}", visit))
+            bottoms.append(f'<use id="c{tag}" class="l s" href="#bo" fill="url(#cg)"/>')
+    x = MARGIN + HALF + index * (CARD + GAP)
+    return styles, f'<g transform="translate({x:g} {HEIGHT / 2:g})"><use href="#k"/>{"".join(tops[::-1] + bottoms)}</g>'
 
 
 def render(seed):
@@ -160,14 +313,13 @@ def render(seed):
         rules, markup = card(index, visits)
         styles += rules
         cards.append(markup)
-    faces = "".join(face(char) for char in sorted({visit.char for visits in schedule for visit in visits} - {BLANK}))
-    half = f'x="{-REACH:g}" width="{2 * REACH:g}" height="{REACH - HINGE / 2:g}"/>'
+    letters = sorted({visit.char for visits in schedule for visit in visits} - {BLANK})
+    faces = "".join(face(side, char) for char in letters for side in "tb")
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" role="img" aria-label="{WORD}">'
-        f"<title>{WORD}</title><style>.l{{animation:{LOOP:g}s linear infinite}}.h{{transform:scaleY(0)}}"
-        f"{''.join(styles)}@media(prefers-reduced-motion:reduce){{.l{{animation:none!important}}}}</style><defs>"
-        f'<clipPath id="t-"><rect y="{-REACH:g}" {half}</clipPath>'
-        f'<clipPath id="b-"><rect y="{HINGE / 2:g}" {half}</clipPath>{faces}</defs>'
+        f"<title>{WORD}</title><style>.l{{animation:{LOOP:g}s linear infinite}}.h{{transform:scaleY(0)}}.s{{opacity:0}}"
+        f"{''.join(styles)}@media(prefers-reduced-motion:reduce){{.l{{animation:none!important}}}}</style>"
+        f"<defs>{materials()}{faces}{chassis()}</defs>"
         f'<path fill="{PAPER}" d="M0 0h{WIDTH}v{HEIGHT}H0z"/>{"".join(cards)}</svg>\n'
     )
 
