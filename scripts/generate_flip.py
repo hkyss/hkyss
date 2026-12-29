@@ -22,7 +22,7 @@ FLAP, WELL, SHADE = "#212020", "#060606", "#000"
 STACK = ("#101010", "#3a3938", "#141414", "#3a3938", "#0c0c0c")
 PIN = ("#2c2d2f", "#a4a6a8", "#66686b", "#1d1e1f")
 
-LOOP = 30.0
+LOOP = 29.0
 FIRST_FLIP = (1.0, 2.6)
 LAST_FLIP = 24.4
 FALL = 0.42
@@ -33,8 +33,6 @@ STEP = 0.5
 STALL = (1.0, 1.7)
 STALL_CHANCE = 0.3
 INSTANT = 0.01
-FADE = (0.08, 0.2)
-REVEAL = (-0.015, 0.045)
 NEARER = 1.035
 
 DROP = "cubic-bezier(.52,.01,.76,.02)"
@@ -42,7 +40,7 @@ LANDING = "cubic-bezier(.71,.95,.75,.96)"
 RISE = "cubic-bezier(.33,.67,.67,1)"
 RETURN = "cubic-bezier(.33,0,.67,.33)"
 
-BLANK, PLAIN = "blank", "plain"
+PLAIN = "plain"
 DRUM_SIZE = 8
 
 
@@ -64,7 +62,7 @@ def visits_of(rng, char):
     target = drum.index(char)
     clock = rng.uniform(*FIRST_FLIP)
     finish = rng.uniform(LAST_FLIP - 2, LAST_FLIP)
-    visits = [Visit(BLANK, 0, clock)]
+    visits = [Visit(PLAIN, 0, clock)]
 
     def turn(flaps, chance):
         nonlocal clock
@@ -87,7 +85,7 @@ def visits_of(rng, char):
         turn(away, STALL_CHANCE)
     hold(finish)
     turn(drum[target + 1 :], 0)
-    visits.append(Visit(BLANK, clock, LOOP))
+    visits.append(Visit(PLAIN, clock, LOOP))
     return visits
 
 
@@ -110,58 +108,32 @@ def pose(height, width=1):
 FLAT, UPRIGHT, GONE = pose(1), pose(0, NEARER), pose(0)
 
 
-def blank_top(name, visit):
-    lit, clear = f"opacity:1;{FLAT}", f"opacity:0;{FLAT}"
-    stops = [(0, clear, ""), (visit.start + FADE[0], clear, ""), (visit.start + FADE[1], lit, "")] if visit.start else [(0, lit, "")]
-    if visit.end == LOOP:
-        return animation(name, stops + [(LOOP, lit, "")])
-    upright = visit.end + FALL * UPRIGHT_SHARE
-    hidden = f"opacity:0;{UPRIGHT}"
-    fall = [(visit.end, lit, DROP), (upright, f"opacity:1;{UPRIGHT}", ""), (upright + INSTANT, hidden, "")]
-    return animation(name, stops + fall + [(LOOP, hidden, "")])
-
-
-def blank_bottom(name, visit):
-    lit, clear = f"opacity:1;{FLAT}", f"opacity:0;{FLAT}"
-    stops = [(0, lit, "")]
+def top_leaf(name, visit):
+    stops = [(0, FLAT, "")]
     if visit.start:
-        hinge = visit.start + FALL * UPRIGHT_SHARE
-        stops = [(0, GONE, ""), (hinge, UPRIGHT, LANDING), (visit.start + FALL, lit, "")]
+        stops = [(0, GONE, ""), (visit.start - INSTANT, GONE, ""), (visit.start, FLAT, "")]
     if visit.end == LOOP:
-        return animation(name, stops + [(LOOP, lit, "")])
-    landed = visit.end + FALL
-    reveal = [(landed + REVEAL[0], lit, ""), (landed + REVEAL[1], clear, "")]
-    return animation(name, stops + reveal + [(LOOP, clear, "")])
-
-
-def letter_top(name, visit):
+        return animation(name, stops + [(LOOP, FLAT, "")])
     upright = visit.end + FALL * UPRIGHT_SHARE
-    stops = [
-        (0, GONE, ""),
-        (visit.start - INSTANT, GONE, ""),
-        (visit.start, FLAT, ""),
-        (visit.end, FLAT, DROP),
-        (upright, UPRIGHT, ""),
-        (upright + INSTANT, GONE, ""),
-        (LOOP, GONE, ""),
-    ]
-    return animation(name, stops)
+    fall = [(visit.end, FLAT, DROP), (upright, UPRIGHT, ""), (upright + INSTANT, GONE, ""), (LOOP, GONE, "")]
+    return animation(name, stops + fall)
 
 
-def letter_bottom(name, visit):
-    landed = visit.start + FALL
+def bottom_leaf(name, visit):
+    stops = [(0, FLAT, "")]
+    if visit.start:
+        landed = visit.start + FALL
+        stops = [
+            (0, GONE, ""),
+            (visit.start + FALL * UPRIGHT_SHARE, UPRIGHT, LANDING),
+            (landed, FLAT, RISE),
+            (landed + REBOUND / 2, pose(REBOUND_SCALE), RETURN),
+            (landed + REBOUND, FLAT, ""),
+        ]
+    if visit.end == LOOP:
+        return animation(name, stops + [(LOOP, FLAT, "")])
     covered = visit.end + FALL + REBOUND
-    stops = [
-        (0, GONE, ""),
-        (visit.start + FALL * UPRIGHT_SHARE, UPRIGHT, LANDING),
-        (landed, FLAT, RISE),
-        (landed + REBOUND / 2, pose(REBOUND_SCALE), RETURN),
-        (landed + REBOUND, FLAT, ""),
-        (covered, FLAT, ""),
-        (covered + INSTANT, GONE, ""),
-        (LOOP, GONE, ""),
-    ]
-    return animation(name, stops)
+    return animation(name, stops + [(covered, FLAT, ""), (covered + INSTANT, GONE, ""), (LOOP, GONE, "")])
 
 
 def dimming(name, visit):
@@ -205,6 +177,7 @@ def gradient(name, start, end, stops, horizontal=False):
 def materials():
     dark, light = SHADE, PAPER
     seam = HINGE / 2
+    print_edge = seam + 1.5
     return "".join(
         [
             gradient("tg", -HALF, -seam, [(0, light, 0.1), (0.62, light, 0.015), (0.62, dark, 0), (1, dark, 0.15)]),
@@ -216,6 +189,8 @@ def materials():
             gradient("pg", -NOTCH_HEIGHT, NOTCH_HEIGHT, [(0, PIN[0], 1), (0.3, PIN[1], 1), (0.6, PIN[2], 1), (1, PIN[3], 1)]),
             f'<path id="to" d="{half_outline(-1)}"/><path id="bo" d="{half_outline(1)}"/>',
             '<clipPath id="tc"><use href="#to"/></clipPath><clipPath id="bc"><use href="#bo"/></clipPath>',
+            f'<clipPath id="tp"><path d="M{-HALF:g} {-HALF:g}h{CARD}V{-print_edge:g}h{-CARD}z"/></clipPath>',
+            f'<clipPath id="bp"><path d="M{-HALF:g} {HALF:g}h{CARD}V{print_edge:g}h{-CARD}z"/></clipPath>',
         ]
     )
 
@@ -240,7 +215,7 @@ def print_on(side, char):
     x = -(glyph["left"] + glyph["right"]) / 2 * GLYPH_SCALE
     y = GLYPH_MIDDLE * GLYPH_SCALE
     return (
-        f'<g clip-path="url(#{side}c)"><path fill="{PRINT}" transform="translate({x:g} {y:g})scale({GLYPH_SCALE})" '
+        f'<g clip-path="url(#{side}p)"><path fill="{PRINT}" transform="translate({x:g} {y:g})scale({GLYPH_SCALE})" '
         f'd="{glyph["outline"]}"/></g>'
     )
 
@@ -276,31 +251,20 @@ def chassis():
     return f'<g id="k">{shadow}{stack}{well}{pins}</g>'
 
 
-def leaf(side, char):
-    if char == BLANK:
-        half, height, overlap = (CARD + GAP) / 2, HALF + SPREAD, HINGE
-        top = -height if side == "t" else -overlap
-        return f'<path fill="{PAPER}" d="M{-half:g} {top:g}h{2 * half:g}v{height + overlap:g}h{-2 * half:g}z"/>'
-    return f'<use href="#{side}-{char}"/>'
-
-
 def card(index, visits):
     resting = next(position for position, visit in enumerate(visits) if visit.char == WORD[index])
     styles, tops, bottoms = [], [], []
     for position, visit in enumerate(visits):
         hidden = "" if position == resting else " h"
         tag = f"{index}-{position}"
-        dim, top, bottom = "", blank_top, blank_bottom
-        if visit.char != BLANK:
-            top, bottom = letter_top, letter_bottom
-            styles.append(dimming(f"d{tag}", visit))
+        dim = cast = ""
+        if visit.end != LOOP:
+            styles += [dimming(f"d{tag}", visit), cast_shadow(f"c{tag}", visit)]
             dim = f'<use id="d{tag}" class="l s" href="#to" fill="url(#dg)"/>'
-        styles += [top(f"t{tag}", visit), bottom(f"b{tag}", visit)]
-        tops.append(f'<g id="t{tag}" class="l{hidden}">{leaf("t", visit.char)}{dim}</g>')
-        bottoms.append(f'<g id="b{tag}" class="l{hidden}">{leaf("b", visit.char)}</g>')
-        if visit.char != BLANK:
-            styles.append(cast_shadow(f"c{tag}", visit))
-            bottoms.append(f'<use id="c{tag}" class="l s" href="#bo" fill="url(#cg)"/>')
+            cast = f'<use id="c{tag}" class="l s" href="#bo" fill="url(#cg)"/>'
+        styles += [top_leaf(f"t{tag}", visit), bottom_leaf(f"b{tag}", visit)]
+        tops.append(f'<g id="t{tag}" class="l{hidden}"><use href="#t-{visit.char}"/>{dim}</g>')
+        bottoms.append(f'<g id="b{tag}" class="l{hidden}"><use href="#b-{visit.char}"/></g>{cast}')
     x = MARGIN + HALF + index * (CARD + GAP)
     return styles, f'<g transform="translate({x:g} {HEIGHT / 2:g})"><use href="#k"/>{"".join(tops[::-1] + bottoms)}</g>'
 
@@ -313,7 +277,7 @@ def render(seed):
         rules, markup = card(index, visits)
         styles += rules
         cards.append(markup)
-    letters = sorted({visit.char for visits in schedule for visit in visits} - {BLANK})
+    letters = sorted({visit.char for visits in schedule for visit in visits})
     faces = "".join(face(side, char) for char in letters for side in "tb")
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" role="img" aria-label="{WORD}">'
